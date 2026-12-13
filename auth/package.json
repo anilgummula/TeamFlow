@@ -1,0 +1,7 @@
+{
+  "name": "teamflow-auth",
+  "private": true,
+  "type": "module",
+  "scripts": { "start": "node server.mjs" },
+  "dependencies": { "better-auth": "1.7.30", "pg": "8.23.1" }
+}

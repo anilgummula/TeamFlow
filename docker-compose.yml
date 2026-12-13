@@ -1,0 +1,65 @@
+name: teamflow
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      PGPORT: "6060"
+      POSTGRES_USER: teamflow
+      POSTGRES_DB: teamflow
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?run make_env.py first}
+    ports: ["127.0.0.1:6060:6060"]
+    volumes: ["pgdata:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-p", "6060", "-U", "teamflow"]
+      interval: 5s
+      retries: 20
+
+  auth:
+    build: ./auth
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://teamflow:${DB_PASSWORD}@db:6060/teamflow
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?run make_env.py first}
+      INTERNAL_SECRET: ${INTERNAL_SECRET:?run make_env.py first}
+      APP_URL: ${APP_URL:-http://localhost:3003}
+      EXTRA_ORIGINS: ${EXTRA_ORIGINS:-}
+      MD_EMAIL: ${MD_EMAIL:?run make_env.py first}
+      MD_NAME: ${MD_NAME:-Managing Director}
+      MD_PASSWORD: ${MD_PASSWORD:?run make_env.py first}
+    ports: ["127.0.0.1:9090:9090"]
+    depends_on:
+      db: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:9090/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 5s
+      retries: 20
+
+  api:
+    build: ./api
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://teamflow:${DB_PASSWORD}@db:6060/teamflow
+      AUTH_URL: http://auth:9090
+      INTERNAL_SECRET: ${INTERNAL_SECRET}
+      MD_EMAIL: ${MD_EMAIL}
+      SEED_DEMO: ${SEED_DEMO:-false}
+      DEMO_PASSWORD: ${DEMO_PASSWORD:-}
+    ports: ["127.0.0.1:9000:9000"]
+    depends_on:
+      auth: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:9000/api/health')"]
+      interval: 5s
+      retries: 20
+
+  web:
+    build: ./web
+    restart: unless-stopped
+    ports: ["3003:3003"]
+    depends_on:
+      api: { condition: service_healthy }
+
+volumes:
+  pgdata:
