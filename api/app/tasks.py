@@ -1,4 +1,4 @@
-"""Tasks, notes and stage approvals."""
+"""Tasks, notes, checklists and stage approvals."""
 from datetime import date
 from typing import Literal
 
@@ -44,8 +44,22 @@ class TaskPatch(Model):
     due_date: date | None = None
 
 
-class NoteIn(Model):
-    body: str = Field(min_length=1, max_length=3000)
+class NotesIn(BaseModel):
+    # not stripped: the text is saved exactly as typed
+    model_config = ConfigDict(extra="forbid")
+    body: str = Field(max_length=20000)
+    version: int
+
+
+class ItemIn(Model):
+    text: str = Field(min_length=1, max_length=300)
+    after: int | None = None
+
+
+class ItemPatch(Model):
+    text: str | None = Field(None, min_length=1, max_length=300)
+    done: bool | None = None
+    move: Literal[-1, 1] | None = None
 
 
 class ApprovalIn(Model):
@@ -63,7 +77,9 @@ TASK_SELECT = """
 SELECT t.*, d.name AS department_name,
        a.name AS assignee_name, c.name AS creator_name,
        pa.avatar_version AS assignee_avatar,
-       EXISTS(SELECT 1 FROM approvals x WHERE x.task_id = t.id AND x.state = 'pending') AS pending_approval
+       EXISTS(SELECT 1 FROM approvals x WHERE x.task_id = t.id AND x.state = 'pending') AS pending_approval,
+       (SELECT count(*) FROM task_checklist k WHERE k.task_id = t.id) AS check_total,
+       (SELECT count(*) FROM task_checklist k WHERE k.task_id = t.id AND k.done) AS check_done
 FROM tasks t
 JOIN departments d ON d.id = t.department_id
 LEFT JOIN "user" a ON a.id = t.assignee_id
@@ -118,11 +134,10 @@ def create_task(body: TaskIn, user: User = Depends(require_lead), conn=Conn):
 def task_detail(task_id: int, user: User = Me, conn=Conn):
     get_task(conn, user, task_id)
     task = conn.execute(f"{TASK_SELECT} WHERE t.id = %s", (task_id,)).fetchone()
-    task["notes"] = conn.execute(
-        'SELECT n.id, n.body, n.created_at, u.name AS author FROM task_notes n '
-        'LEFT JOIN "user" u ON u.id = n.author_id WHERE n.task_id=%s ORDER BY n.id DESC', (task_id,)).fetchall()
+    task["checklist"] = checklist(conn, task_id)
     task["events"] = conn.execute(
-        'SELECT e.id, e.body, e.created_at, u.name AS actor FROM task_events e '
+        'SELECT e.id, e.body, e.created_at, e.actor_id, u.name AS actor, p.avatar_version AS actor_avatar '
+        'FROM task_events e LEFT JOIN profiles p ON p.user_id = e.actor_id '
         'LEFT JOIN "user" u ON u.id = e.actor_id WHERE e.task_id=%s ORDER BY e.id DESC', (task_id,)).fetchall()
     task["approvals"] = conn.execute(
         'SELECT a.id, a.approver_id, a.from_status, a.to_status, a.message, a.state, a.response, a.created_at, '
@@ -187,16 +202,83 @@ def start_task(task_id: int, user: User = Me, conn=Conn):
     return {"ok": True}
 
 
-@router.post("/tasks/{task_id}/notes", status_code=201)
-def add_note(task_id: int, body: NoteIn, user: User = Me, conn=Conn):
+@router.put("/tasks/{task_id}/notes")
+def save_notes(task_id: int, body: NotesIn, user: User = Me, conn=Conn):
     task = get_task(conn, user, task_id, lock=True)
-    conn.execute("INSERT INTO task_notes (task_id, author_id, body) VALUES (%s,%s,%s)",
-                 (task_id, user.id, body.body))
+    if body.version != task["notes_version"]:
+        raise HTTPException(409, "Someone else changed these notes")
+    if body.body == task["notes"]:
+        return {"version": task["notes_version"]}
+    conn.execute("UPDATE tasks SET notes=%s, notes_version=notes_version+1, updated_at=now() WHERE id=%s",
+                 (body.body, task_id))
+    # autosave runs often: record and notify at most once every 10 minutes per person
+    if not conn.execute("SELECT 1 FROM task_events WHERE task_id=%s AND actor_id=%s AND body='Updated the notes' "
+                        "AND created_at > now() - interval '10 minutes'", (task_id, user.id)).fetchone():
+        log_event(conn, task_id, user.id, "Updated the notes")
+        target = task["assignee_id"] if task["assignee_id"] != user.id else task["created_by"]
+        notify(conn, target, user.id, f"{user.name} updated the notes on: {task['title']}", f"#/task/{task_id}")
+    return {"version": task["notes_version"] + 1}
+
+
+def checklist(conn, task_id: int) -> list:
+    return conn.execute("SELECT id, body, done FROM task_checklist WHERE task_id=%s ORDER BY position, id",
+                        (task_id,)).fetchall()
+
+
+def checklist_changed(conn, task_id: int, user: User, event: str | None):
     conn.execute("UPDATE tasks SET updated_at=now() WHERE id=%s", (task_id,))
-    log_event(conn, task_id, user.id, "Added a note")
-    target = task["assignee_id"] if task["assignee_id"] != user.id else task["created_by"]
-    notify(conn, target, user.id, f"{user.name} added a note on: {task['title']}", f"#/task/{task_id}")
-    return {"ok": True}
+    if event:
+        log_event(conn, task_id, user.id, event)
+    return checklist(conn, task_id)
+
+
+def renumber(conn, ids: list[int]):
+    for position, item_id in enumerate(ids):
+        conn.execute("UPDATE task_checklist SET position=%s WHERE id=%s", (position, item_id))
+
+
+@router.post("/tasks/{task_id}/checklist", status_code=201)
+def add_item(task_id: int, body: ItemIn, user: User = Me, conn=Conn):
+    get_task(conn, user, task_id, lock=True)
+    ids = [r["id"] for r in checklist(conn, task_id)]
+    if len(ids) >= 100:
+        raise HTTPException(400, "A checklist can have up to 100 items")
+    new = conn.execute("INSERT INTO task_checklist (task_id, body, position) VALUES (%s,%s,0) RETURNING id",
+                       (task_id, body.text)).fetchone()["id"]
+    ids.insert(ids.index(body.after) + 1 if body.after in ids else len(ids), new)
+    renumber(conn, ids)
+    return checklist_changed(conn, task_id, user, f"Added checklist item: {body.text}")
+
+
+@router.patch("/tasks/{task_id}/checklist/{item_id}")
+def edit_item(task_id: int, item_id: int, body: ItemPatch, user: User = Me, conn=Conn):
+    get_task(conn, user, task_id, lock=True)
+    items = checklist(conn, task_id)
+    ids = [r["id"] for r in items]
+    if item_id not in ids:
+        raise HTTPException(404, "Checklist item not found")
+    index = ids.index(item_id)
+    item, event = items[index], None
+    if body.text is not None and body.text != item["body"]:
+        conn.execute("UPDATE task_checklist SET body=%s WHERE id=%s", (body.text, item_id))
+        event = f"Edited checklist item: {body.text}"
+    if body.done is not None and body.done != item["done"]:
+        conn.execute("UPDATE task_checklist SET done=%s WHERE id=%s", (body.done, item_id))
+        event = f"{'Checked' if body.done else 'Unchecked'}: {body.text or item['body']}"
+    if body.move and 0 <= index + body.move < len(ids):
+        ids[index], ids[index + body.move] = ids[index + body.move], ids[index]
+        renumber(conn, ids)
+    return checklist_changed(conn, task_id, user, event)
+
+
+@router.delete("/tasks/{task_id}/checklist/{item_id}")
+def delete_item(task_id: int, item_id: int, user: User = Me, conn=Conn):
+    get_task(conn, user, task_id, lock=True)
+    row = conn.execute("DELETE FROM task_checklist WHERE id=%s AND task_id=%s RETURNING body",
+                       (item_id, task_id)).fetchone()
+    if not row:
+        raise HTTPException(404, "Checklist item not found")
+    return checklist_changed(conn, task_id, user, f"Removed checklist item: {row['body']}")
 
 
 # People who may approve: active members of the task's department, or the MD. Never yourself.

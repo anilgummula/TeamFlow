@@ -31,37 +31,11 @@ export async function approvals(view) {
   }));
 }
 
-/* ---------- team & departments ---------- */
-const link = (url, label) => url && /^https?:\/\//.test(url) ? html`<a href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>` : "";
+/* ---------- team: org chart ---------- */
 const head = (title) => html`<header class="sheet-head"><h2>${title}</h2><button class="iconbtn" data-close aria-label="Close">${icon("x")}</button></header>`;
+export { team } from "./org.js";
 
-export async function team(view) {
-  const md = state.me.role === "md";
-  const [users, departments] = await Promise.all([api("/users"), api("/departments")]);
-  state.departments = departments;
-  const list = users.filter((u) => !state.dept || String(u.department_id) === state.dept);
-  render(view, html`<div class="pagehead"><div><h1>${md ? "People & departments" : `${state.me.department_name} team`}</h1>
-      <p class="muted">${list.length} ${list.length === 1 ? "person" : "people"}</p></div>
-      ${md ? html`<div class="actions"><button class="btn" id="adddept">${icon("plus")}Department</button><button class="btn primary" id="adduser">${icon("plus")}Person</button></div>` : ""}</div>
-    ${md ? html`<div class="cards">${departments.map((d) => html`<button class="card dept" data-dept="${d.id}"><h3>${d.name}</h3>
-      <p class="muted">${d.manager_name ? `Manager: ${d.manager_name}` : "No manager yet"}</p><p>${d.members} ${d.members === 1 ? "member" : "members"}</p></button>`)}</div><h2>People</h2>` : ""}
-    <div class="cards">${list.map((u) => html`<article class="card person ${u.active ? "" : "off"}">
-      <div class="row">${avatar(u.id, u.name, u.avatar_version, "lg")}<div><h3>${u.name}</h3><p class="muted">${u.job_title || ROLE[u.role]}</p>
-        <p class="muted small">${ROLE[u.role]}${u.department_name ? ` · ${u.department_name}` : ""}${u.active ? "" : " · Deactivated"}</p></div></div>
-      <p class="small"><a href="mailto:${u.email}">${u.email}</a></p>
-      ${u.phone ? html`<p class="small">${u.phone}</p>` : ""}${u.address ? html`<p class="small muted">${u.address}</p>` : ""}
-      <p class="small links">${link(u.linkedin, "LinkedIn")}${link(u.instagram, "Instagram")}</p>
-      ${md ? html`<button class="btn" data-user="${u.id}">Manage</button>` : ""}</article>`)}</div>`);
-  if (!md) return;
-
-  const reload = async () => { closeSheet(); state.departments = await api("/departments"); showShell(); };
-  $("#adduser", view).onclick = () => userForm(null, reload);
-  $("#adddept", view).onclick = () => deptForm(null, reload);
-  $$("[data-user]", view).forEach((b) => (b.onclick = () => userForm(users.find((u) => u.id === b.dataset.user), reload)));
-  $$("[data-dept]", view).forEach((b) => (b.onclick = () => deptForm(departments.find((d) => String(d.id) === b.dataset.dept), reload)));
-}
-
-function userForm(user, done) {
+export function userForm(user, done) {
   const sheet = openSheet(html`${head(user ? "Manage person" : "Add person")}<div class="sheet-body">
     <form id="user">
       <label>Full name<input name="name" value="${user?.name || ""}" maxlength="80" required></label>
@@ -94,7 +68,7 @@ function userForm(user, done) {
   });
 }
 
-function deptForm(dept, done) {
+export function deptForm(dept, done) {
   const sheet = openSheet(html`${head(dept ? "Edit department" : "New department")}<form class="sheet-body" id="deptform">
     <label>Name<input name="name" value="${dept?.name || ""}" maxlength="60" required></label>
     <label>Description<input name="description" value="${dept?.description || ""}" maxlength="200"></label>

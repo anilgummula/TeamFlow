@@ -1,6 +1,6 @@
 fastapi==0.168.0
 httpx==0.29.0
-pillow==13.0.0.post1
+pillow==13.0.0
 psycopg==3.3.10
 psycopg-binary==3.3.10
 psycopg-pool==3.3.4

@@ -66,7 +66,8 @@ def test_visibility(who):
     analyst_task = tasks(who["sara"])[0]["id"]
     for c in (who["daniel"], who["priya"]):
         assert c.get(f"/api/tasks/{analyst_task}").status_code == 404
-        assert c.post(f"/api/tasks/{analyst_task}/notes", json={"body": "hi"}).status_code == 404
+        assert c.put(f"/api/tasks/{analyst_task}/notes", json={"body": "hi", "version": 0}).status_code == 404
+        assert c.post(f"/api/tasks/{analyst_task}/checklist", json={"text": "hi"}).status_code == 404
         assert c.get(f"/api/tasks/{analyst_task}/approvers").status_code == 404
     assert who["priya"].patch(f"/api/tasks/{analyst_task}", json={"priority": "low"}).status_code == 404
     assert who["priya"].delete(f"/api/tasks/{analyst_task}").status_code == 404
@@ -173,3 +174,28 @@ def test_user_admin(who):
     dep = md.post("/api/departments", json={"name": f"Temp {int(time.time())}"}).json()["id"]
     assert md.delete(f"/api/departments/{dep}").status_code == 200
     md.delete(f"/api/tasks/{tid}")
+
+
+def test_notes_and_checklist(who):
+    d, priya = who["daniel"], who["priya"]
+    tid = make_task(priya, d)
+    url = f"/api/tasks/{tid}"
+    assert d.put(url + "/notes", json={"body": "line one\n\n", "version": 0}).json() == {"version": 1}
+    assert priya.put(url + "/notes", json={"body": "stale", "version": 0}).status_code == 409
+    assert d.get(url).json()["notes"] == "line one\n\n"
+    a = d.post(url + "/checklist", json={"text": "first"}).json()[0]["id"]
+    d.post(url + "/checklist", json={"text": "third"})
+    items = d.post(url + "/checklist", json={"text": "second", "after": a}).json()
+    assert [i["body"] for i in items] == ["first", "second", "third"]
+    items = d.patch(f"{url}/checklist/{a}", json={"done": True, "move": 1, "text": "1st"}).json()
+    assert [(i["body"], i["done"]) for i in items][1] == ("1st", True)
+    assert who["asha"].delete(f"{url}/checklist/{a}").status_code == 404
+    assert len(d.delete(f"{url}/checklist/{a}").json()) == 2
+    row = next(t for t in tasks(priya) if t["id"] == tid)
+    assert (row["check_done"], row["check_total"]) == (0, 2)
+    priya.delete(url)
+
+
+def test_directors(who):
+    assert [set(x) for x in who["priya"].get("/api/directors").json()] == [{"id", "name", "role", "job_title", "avatar_version"}]
+    assert who["daniel"].get("/api/directors").status_code == 403

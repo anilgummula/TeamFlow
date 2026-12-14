@@ -37,13 +37,29 @@ CREATE TABLE IF NOT EXISTS tasks (
   updated_at timestamptz NOT NULL DEFAULT now()
 );
 
-CREATE TABLE IF NOT EXISTS task_notes (
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS notes text NOT NULL DEFAULT '';
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS notes_version int NOT NULL DEFAULT 0;
+
+-- Upgrade: fold the old chat-style notes into the single notes document. The old rows are kept.
+DO $$ BEGIN
+  IF to_regclass('task_notes') IS NOT NULL THEN
+    UPDATE tasks t SET notes = n.body FROM (
+      SELECT x.task_id, string_agg(x.body || E'\n— ' || coalesce(u.name, 'Former user') || ', ' ||
+             to_char(x.created_at, 'DD Mon YYYY'), E'\n\n' ORDER BY x.id) AS body
+      FROM task_notes x LEFT JOIN "user" u ON u.id = x.author_id GROUP BY x.task_id) n
+    WHERE t.id = n.task_id AND t.notes = '';
+    ALTER TABLE task_notes RENAME TO task_notes_old;
+  END IF;
+END $$;
+
+CREATE TABLE IF NOT EXISTS task_checklist (
   id serial PRIMARY KEY,
   task_id int NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
-  author_id text REFERENCES "user"(id) ON DELETE SET NULL,
   body text NOT NULL,
-  created_at timestamptz NOT NULL DEFAULT now()
+  done boolean NOT NULL DEFAULT false,
+  position int NOT NULL
 );
+CREATE INDEX IF NOT EXISTS task_checklist_task ON task_checklist (task_id, position);
 
 CREATE TABLE IF NOT EXISTS task_events (
   id serial PRIMARY KEY,

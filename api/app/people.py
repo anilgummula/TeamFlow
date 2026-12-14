@@ -121,6 +121,14 @@ def avatar(user_id: str, user: User = Me, conn=Conn):
                     headers={"Cache-Control": "private, max-age=3600"})
 
 
+@router.get("/directors")
+def directors(user: User = Depends(require_lead), conn=Conn):
+    """Top of the org chart. Managers get names and titles only, no contact details."""
+    return conn.execute(
+        'SELECT u.id, u.name, p.role, p.job_title, p.avatar_version FROM "user" u '
+        "JOIN profiles p ON p.user_id=u.id WHERE p.role='md' AND p.active ORDER BY u.name").fetchall()
+
+
 @router.get("/users")
 def users(user: User = Depends(require_lead), conn=Conn):
     if user.is_md:

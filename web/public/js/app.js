@@ -130,7 +130,12 @@ export async function route() {
   const view = $("#view");
   if (page === "task") {
     // a task opens as a drawer over whatever page you were on
-    if (!view.firstChild) await dashboard.show(view);
+    // tasks always open on the dashboard, wherever the link was clicked
+    if (!view.querySelector("#list")) {
+      await dashboard.show(view);
+      lastPage = "dashboard";
+      $$("[data-nav]").forEach((a) => a.classList.toggle("active", a.dataset.nav === "dashboard"));
+    }
     return openTask(Number(arg), () => { history.replaceState(null, "", `#/${lastPage}`); route(); });
   }
   const name = NAV().some(([id]) => id === page) ? page : "dashboard";

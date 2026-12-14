@@ -67,7 +67,9 @@ const PATHS = {
   sun: "M12 16a4 4 0 100-8 4 4 0 000 8M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.500 1.500M17.500 17.500L19 19M19 5l-1.500 1.500M6.500 17.500L5 19",
   moon: "M20 14.500A8 8 0 019.500 4a8 8 0 1010.500 10.500", search: "M11 18a7 7 0 100-14 7 7 0 000 14M20 20l-4-4",
   x: "M6 6l12 12M18 6L6 18", plus: "M12 5v14M5 12h14", refresh: "M20 11a8 8 0 10-2 6M20 4v7h-7",
-  download: "M12 4v12M7 11l5 5 5-5M5 20h14", out: "M10 4H5v16h5M15 8l4 4-4 4M9 12h10",
+  download: "M12 4v12M7 11l5 5 5-5M5 20h14", up: "M6 15l6-6 6 6", down: "M6 9l6 6 6-6",
+  trash: "M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3", play: "M8 5l11 7-11 7z",
+  edit: "M4 20h4L19 9l-4-4L4 16zM14 6l4 4", user: "M12 12a4 4 0 100-8 4 4 0 000 8M5 21a7 7 0 0114 0", out: "M10 4H5v16h5M15 8l4 4-4 4M9 12h10",
 };
 export const icon = (name) => html`<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="${PATHS[name]}"/></svg>`;
 

@@ -1,4 +1,4 @@
-import { $, $$, api, badge, closeSheet, day, html, icon, onSubmit, openSheet, overdue, PRIORITY, render, ROLE, stamp, STATUS, toast } from "./lib.js";
+import { $, $$, api, avatar, badge, closeSheet, day, html, icon, onSubmit, openSheet, overdue, PRIORITY, render, ROLE, stamp, STATUS, toast } from "./lib.js";
 import { refreshCount, state } from "./app.js";
 import * as dashboard from "./dashboard.js";
 
@@ -7,8 +7,13 @@ const options = (map, selected) => Object.entries(map).map(([k, v]) => html`<opt
 const head = (title, extra = "") => html`<header class="sheet-head"><div>${extra}<h2>${title}</h2></div><button class="iconbtn" data-close aria-label="Close">${icon("x")}</button></header>`;
 
 let latest = 0;
+let flushNotes = async () => {};
+let notesDirty = () => false;
+window.addEventListener("beforeunload", (e) => { if (notesDirty()) { flushNotes(); e.preventDefault(); } });
+
 export async function openTask(id, onClose, tab = "overview") {
   const call = ++latest;
+  await flushNotes();
   let task, users = [];
   try {
     task = await api(`/tasks/${id}`);
@@ -34,7 +39,7 @@ function draw(task, users, onClose, tab) {
   const sheet = openSheet(html`
     ${head(task.title, html`<div class="tags"><span class="tid">#${task.id}</span>${badge("s", task.status)}${badge("p", task.priority)}</div>`)}
     <div class="tabs" role="tablist">
-      ${[["overview", "Overview"], ["notes", `Notes (${task.notes.length})`], ["activity", "Activity"]].map(([k, v]) =>
+      ${[["overview", "Overview"], ["notes", "Notes"], ["activity", "Activity"]].map(([k, v]) =>
         html`<button role="tab" data-tab="${k}" aria-selected="${k === tab}">${v}</button>`)}
     </div>
     <div class="sheet-body">
@@ -52,6 +57,7 @@ function draw(task, users, onClose, tab) {
           <label>Message (optional)<textarea name="message" maxlength="1000" rows="2"></textarea></label>
           <button class="btn primary block">Request approval</button></form>` : ""}
         <section class="card"><h3>Description</h3><p class="pre">${task.description || "No description."}</p></section>
+        <section class="card" id="checklist"></section>
         <dl class="facts card">
           <div><dt>Assignee</dt><dd>${task.assignee_name || "Unassigned"}</dd></div>
           <div><dt>Department</dt><dd>${task.department_name}</dd></div>
@@ -75,11 +81,17 @@ function draw(task, users, onClose, tab) {
           ${a.response ? html`<span class="muted">${a.response}</span>` : ""}<small>${stamp(a.created_at)}</small></div>`)}</section>` : ""}
       </div>
       <div data-panel="notes">
-        <form id="note" class="card"><label>Add a note<textarea name="body" rows="3" maxlength="3000" required></textarea></label><button class="btn primary">Add note</button></form>
-        ${task.notes.map((n) => html`<div class="note card"><p class="pre">${n.body}</p><small>${n.author || "Former user"} · ${stamp(n.created_at)}</small></div>`)}
+        <section class="card notes">
+          <div class="notes-head"><h3>Notes</h3><span id="savestate" class="muted small" role="status">Saves automatically</span></div>
+          <textarea id="notes" maxlength="20000" aria-label="Task notes" placeholder="Write anything about this task: progress, findings, links, next steps…">${task.notes}</textarea>
+          <button class="btn" id="reload-notes" hidden>Discard mine and load the latest</button>
+        </section>
       </div>
-      <div data-panel="activity"><ol class="timeline">${task.events.map((e) => html`<li><strong>${e.actor || "Former user"}</strong> ${e.body}<small>${stamp(e.created_at)}</small></li>`)}</ol></div>
-    </div>`, { kind: "drawer", onClose });
+      <div data-panel="activity">${activity(task)}</div>
+    </div>`, { kind: "drawer", onClose: () => { flushNotes(); onClose(); } });
+  wireNotes(task, sheet);
+  wireChecklist(task, sheet);
+  wireActivity(sheet);
 
   const showTab = (name) => {
     tab = name;
@@ -90,6 +102,7 @@ function draw(task, users, onClose, tab) {
   showTab(tab);
 
   const after = async (message) => {
+    await flushNotes();
     toast(message);
     dashboard.reload();
     refreshCount();
@@ -109,13 +122,11 @@ function draw(task, users, onClose, tab) {
   act($("#delete", sheet), async () => {
     if (!confirm("Delete this task and its notes? This cannot be undone.")) { $("#delete", sheet).disabled = false; return; }
     await api(`/tasks/${task.id}`, { method: "DELETE" });
+    notesDirty = () => false;
+    flushNotes = async () => {};
     closeSheet();
     toast("Task deleted");
     dashboard.reload();
-  });
-  onSubmit($("#note", sheet), async (data) => {
-    await api(`/tasks/${task.id}/notes`, { method: "POST", body: data });
-    await after("Note added");
   });
   const edit = $("#edit", sheet);
   if (edit) onSubmit(edit, async (data) => {
@@ -150,6 +161,153 @@ function draw(task, users, onClose, tab) {
       await after("Approval requested");
     });
   }
+}
+
+/* ---------- notes: one editable document, saved automatically ---------- */
+function wireNotes(task, sheet) {
+  const box = $("#notes", sheet), status = $("#savestate", sheet), reload = $("#reload-notes", sheet);
+  let saved = box.value, version = task.notes_version, conflict = false, timer, queue = Promise.resolve();
+  const grow = () => { box.style.height = "auto"; box.style.height = `${box.scrollHeight + 2}px`; };
+  const save = () => (queue = queue.then(async () => {
+    clearTimeout(timer);
+    const text = box.value;
+    if (text === saved || conflict) return;
+    status.textContent = "Saving…";
+    try {
+      ({ version } = await api(`/tasks/${task.id}/notes`, { method: "PUT", body: { body: text, version } }));
+      saved = text;
+      status.textContent = "Saved";
+    } catch (e) {
+      conflict = e.status === 409;
+      reload.hidden = !conflict;
+      status.textContent = conflict ? "Not saved: changed by someone else. Copy your text first." : "Not saved";
+      toast(e.message, "error");
+    }
+  }));
+  box.oninput = () => { grow(); status.textContent = "Unsaved changes"; clearTimeout(timer); timer = setTimeout(save, 900); };
+  box.onblur = save;
+  reload.onclick = () => {
+    flushNotes = async () => {};
+    notesDirty = () => false;
+    openTask(task.id, () => { location.hash = "#/dashboard"; }, "notes");
+  };
+  $("[data-tab=notes]", sheet).addEventListener("click", grow);
+  grow();
+  flushNotes = save;
+  notesDirty = () => box.value !== saved;
+}
+
+/* ---------- checklist ---------- */
+function wireChecklist(task, sheet) {
+  const host = $("#checklist", sheet);
+  let items = task.checklist, queue = Promise.resolve(), selected = null;
+
+  const paint = () => {
+    const done = items.filter((i) => i.done).length;
+    const draft = $("#newitem", host)?.value || "";
+    const focused = document.activeElement?.id === "newitem";
+    render(host, html`<h3>Checklist <span class="muted">(${done} of ${items.length} done)</span></h3>
+      <div class="progress"><em style="width:${items.length ? (done / items.length) * 100 : 0}%"></em></div>
+      <ul class="checks">${items.map((i, n) => html`<li data-id="${i.id}" class="${i.done ? "done" : ""} ${i.id === selected ? "selected" : ""}">
+        <button type="button" class="tick" role="checkbox" aria-checked="${i.done}" aria-label="Done: ${i.body}" data-op="toggle">${i.done ? icon("check") : ""}</button>
+        <textarea rows="1" maxlength="300" aria-label="Checklist item">${i.body}</textarea>
+        <span class="tools">
+          <button type="button" data-op="up" aria-label="Move up" ${n === 0 ? html`disabled` : ""}>${icon("up")}</button>
+          <button type="button" data-op="down" aria-label="Move down" ${n === items.length - 1 ? html`disabled` : ""}>${icon("down")}</button>
+          <button type="button" data-op="remove" aria-label="Remove checklist item">${icon("trash")}</button>
+        </span></li>`)}</ul>
+      <form class="additem"><span class="tick ghost">${icon("plus")}</span><input id="newitem" maxlength="300" placeholder="Add an item" aria-label="Add an item" autocomplete="off"><button class="btn">Add</button></form>`);
+    $("#newitem", host).value = draft;
+    if (focused) $("#newitem", host).focus();
+    $$(".checks textarea", host).forEach(fit);
+  };
+  const fit = (el) => { el.style.height = "auto"; if (el.scrollHeight) el.style.height = `${el.scrollHeight}px`; };
+
+  // one request at a time, so quick clicks are applied in order
+  const send = (path, method, body, redraw = true) => (queue = queue.then(async () => {
+    try {
+      items = await api(`/tasks/${task.id}/checklist${path}`, { method, body });
+      if (redraw) paint();
+      dashboard.reload();
+    } catch (e) { toast(e.message, "error"); paint(); }
+  }));
+
+  // the move/remove buttons show for the item you tap, to keep the list compact
+  const select = (e) => {
+    const li = e.target.closest(".checks li");
+    if (!li) return;
+    selected = Number(li.dataset.id);
+    $$(".checks li", host).forEach((x) => x.classList.toggle("selected", x === li));
+  };
+  host.addEventListener("focusin", select);
+  host.addEventListener("click", select);
+  host.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-op]");
+    if (!b) return;
+    const id = Number(b.closest("li").dataset.id), op = b.dataset.op;
+    if (op === "toggle") send(`/${id}`, "PATCH", { done: b.getAttribute("aria-checked") !== "true" });
+    else if (op === "remove") send(`/${id}`, "DELETE");
+    else send(`/${id}`, "PATCH", { move: op === "up" ? -1 : 1 });
+  });
+  host.addEventListener("input", (e) => { if (e.target.matches(".checks textarea")) fit(e.target); });
+  host.addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target.matches(".checks textarea")) { e.preventDefault(); e.target.blur(); } });
+  host.addEventListener("change", (e) => {
+    if (!e.target.matches(".checks textarea")) return;
+    const id = Number(e.target.closest("li").dataset.id), text = e.target.value.trim();
+    if (!text) { e.target.value = items.find((i) => i.id === id)?.body || ""; return toast("Use the bin icon to remove an item", "error"); }
+    send(`/${id}`, "PATCH", { text }, false);
+  });
+  host.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const input = $("#newitem", host), text = input.value.trim();
+    if (!text) return;
+    input.value = "";
+    send("", "POST", { text });
+  });
+  paint();
+  $("[data-tab=overview]", sheet).addEventListener("click", () => $$(".checks textarea", host).forEach(fit));
+}
+
+/* ---------- activity ---------- */
+const KINDS = [
+  ["stage", "Stages", "play", /^(Started|Moved to)/],
+  ["approval", "Approvals", "stamp", /^(Requested approval|Approved|Rejected|Pending approval)/],
+  ["checklist", "Checklist", "check", /checklist item|^Checked:|^Unchecked:/],
+  ["notes", "Notes", "edit", /note/i],
+  ["other", "Details", "user", /.*/],
+];
+const kindOf = (body) => KINDS.find((k) => k[3].test(body));
+const dayName = (v) => {
+  const d = new Date(v), now = new Date(), yesterday = new Date(now.getTime() - 86400000);
+  return d.toDateString() === now.toDateString() ? "Today" : d.toDateString() === yesterday.toDateString() ? "Yesterday" : day(v);
+};
+
+function activity(task) {
+  const days = new Map();
+  for (const e of task.events) days.set(dayName(e.created_at), [...(days.get(dayName(e.created_at)) || []), e]);
+  const open = Math.max(0, Math.floor((Date.now() - new Date(task.created_at)) / 86400000));
+  const people = new Set(task.events.map((e) => e.actor_id)).size;
+  return html`<div class="summary">
+      <div><b>${task.events.length}</b><span>updates</span></div><div><b>${people}</b><span>${people === 1 ? "person" : "people"}</span></div><div><b>${open}</b><span>days old</span></div></div>
+    <div class="filters" role="group" aria-label="Filter activity">
+      <button data-kind="" aria-pressed="true">All</button>${KINDS.map(([k, label]) => html`<button data-kind="${k}" aria-pressed="false">${label}</button>`)}</div>
+    ${[...days].map(([label, events]) => html`<section class="day"><h4>${label}</h4><ol class="feed">${events.map((e) => {
+      const [kind, , ic] = kindOf(e.body);
+      return html`<li data-kind="${kind}"><span class="dot k-${kind}">${icon(ic)}</span>
+        <div class="event"><div class="by">${avatar(e.actor_id, e.actor || "Former user", e.actor_avatar, "sm")}<strong>${e.actor || "Former user"}</strong>
+          <time>${new Date(e.created_at).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}</time></div><p>${e.body}</p></div></li>`;
+    })}</ol></section>`)}
+    <p class="empty" id="nothing" hidden>No activity of this kind yet.</p>`;
+}
+
+function wireActivity(sheet) {
+  $$(".filters button", sheet).forEach((b) => (b.onclick = () => {
+    const kind = b.dataset.kind;
+    $$(".filters button", sheet).forEach((x) => x.setAttribute("aria-pressed", x === b));
+    $$(".feed li", sheet).forEach((li) => (li.hidden = !!kind && li.dataset.kind !== kind));
+    $$(".day", sheet).forEach((d) => (d.hidden = !d.querySelector("li:not([hidden])")));
+    $("#nothing", sheet).hidden = !!sheet.querySelector(".feed li:not([hidden])");
+  }));
 }
 
 export async function newTask(done) {
